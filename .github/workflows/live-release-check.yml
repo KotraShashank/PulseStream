@@ -1,0 +1,45 @@
+name: Check live PulseStream release
+on:
+  push:
+    branches: [verify/live-release-62d8847]
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify live frontend, backend, dependencies, and notification transport
+        run: |
+          python - <<'PY'
+          import json, urllib.request
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin, urlparse
+          class Scripts(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.sources = []
+              def handle_starttag(self, tag, attrs):
+                  if tag == "script" and dict(attrs).get("src"):
+                      self.sources.append(dict(attrs)["src"])
+          frontend = "https://pulsestream-frontend.onrender.com"
+          backend = "https://pulsestream-quit.onrender.com"
+          def read(url):
+              request = urllib.request.Request(url, headers={"Origin": frontend})
+              with urllib.request.urlopen(request, timeout=90) as response:
+                  return response.read().decode(), response.headers
+          html, _ = read(frontend + "/")
+          parser = Scripts()
+          parser.feed(html)
+          urls = [urljoin(frontend, src) for src in parser.sources]
+          assert urls and all(urlparse(url).netloc == urlparse(frontend).netloc for url in urls)
+          assert any(backend in read(url)[0] for url in urls), "Frontend built without the live backend URL"
+          health, headers = read(backend + "/health")
+          status = json.loads(health)
+          print(status, flush=True)
+          assert status["status"] == "OK" and status["mongo"] == status["redis"] == "connected"
+          assert status["email"] == "configured"
+          assert headers.get("Access-Control-Allow-Origin") == frontend
+          socket, _ = read(backend + "/socket.io/?EIO=4&transport=polling")
+          assert socket.startswith("0") and json.loads(socket[1:]).get("sid")
+          print("Live frontend, API, email configuration and realtime handshake verified.")
+          PY
